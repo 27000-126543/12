@@ -3,8 +3,8 @@ from typing import List, Dict, Optional, Tuple
 from collections import defaultdict
 import pandas as pd
 import numpy as np
-import json
-import os
+from sklearn.linear_model import LinearRegression
+from sklearn.preprocessing import PolynomialFeatures
 
 from config import settings
 from models import get_db, EmissionRecord, SimulationScenario
@@ -89,20 +89,113 @@ class SimulationEngine:
         return self.calculator._get_department_emission(department, start_date, end_date) if department \
             else self.calculator.get_total_emission_for_year(end_date.year)
 
+    def _get_historical_monthly_data(self, department: Optional[str] = None,
+                                     months: int = 6) -> pd.DataFrame:
+        end_date = date.today()
+        start_date = date(end_date.year - 1, end_date.month, 1)
+
+        with get_db() as db:
+            query = db.query(
+                EmissionRecord.record_date,
+                EmissionRecord.department,
+                EmissionRecord.emission_type,
+                EmissionRecord.emission_value
+            ).filter(
+                EmissionRecord.record_date >= start_date,
+                EmissionRecord.record_date <= end_date
+            )
+
+            if department:
+                query = query.filter(EmissionRecord.department == department)
+
+            records = query.all()
+
+        if not records:
+            return pd.DataFrame()
+
+        df = pd.DataFrame([{
+            'date': pd.Timestamp(r.record_date),
+            'department': r.department,
+            'emission_type': r.emission_type,
+            'value': r.emission_value
+        } for r in records])
+
+        df['year_month'] = df['date'].dt.to_period('M')
+
+        monthly_data = df.groupby('year_month')['value'].sum().reset_index()
+        monthly_data['year_month'] = monthly_data['year_month'].dt.to_timestamp()
+        monthly_data = monthly_data.sort_values('year_month')
+
+        return monthly_data
+
+    def _predict_with_linear_regression(self, historical_data: pd.DataFrame,
+                                        forecast_months: int = 12) -> Tuple[np.ndarray, np.ndarray]:
+        if len(historical_data) < 3:
+            return np.array([]), np.array([])
+
+        X = np.arange(len(historical_data)).reshape(-1, 1)
+        y = historical_data['value'].values
+
+        model = LinearRegression()
+        model.fit(X, y)
+
+        X_forecast = np.arange(len(historical_data), len(historical_data) + forecast_months).reshape(-1, 1)
+        y_forecast = model.predict(X_forecast)
+
+        X_history = np.arange(len(historical_data)).reshape(-1, 1)
+        y_history_pred = model.predict(X_history)
+
+        return y_forecast, y_history_pred
+
+    def _predict_with_moving_average(self, historical_data: pd.DataFrame,
+                                     window: int = 3,
+                                     forecast_months: int = 12) -> Tuple[np.ndarray, np.ndarray]:
+        if len(historical_data) < window:
+            return np.array([]), np.array([])
+
+        values = historical_data['value'].values
+        ma_history = pd.Series(values).rolling(window=window, min_periods=1).mean().values
+
+        last_ma = ma_history[-1]
+        ma_forecast = np.array([last_ma] * forecast_months)
+
+        return ma_forecast, ma_history
+
     def _predict_emission(self, parameters: Dict, baseline: float) -> float:
-        adjustments = parameters.get('adjustments', {})
-        predicted = baseline
+        department = parameters.get('department')
+        period = parameters.get('period', 'year')
+        forecast_months = 12 if period == 'year' else (3 if period == 'quarter' else 1)
+
+        historical_data = self._get_historical_monthly_data(department, months=6)
+
+        if len(historical_data) >= 3:
+            lr_forecast, _ = self._predict_with_linear_regression(historical_data, forecast_months)
+            ma_forecast, _ = self._predict_with_moving_average(historical_data, 3, forecast_months)
+
+            if len(lr_forecast) > 0 and len(ma_forecast) > 0:
+                base_prediction = (lr_forecast.sum() * 0.6 + ma_forecast.sum() * 0.4)
+            elif len(lr_forecast) > 0:
+                base_prediction = lr_forecast.sum()
+            elif len(ma_forecast) > 0:
+                base_prediction = ma_forecast.sum()
+            else:
+                base_prediction = baseline
+        else:
+            base_prediction = baseline
+
+        adjustments = parameters.get('adjustments', [])
+        predicted = base_prediction
 
         for adjustment in adjustments:
             factor_type = adjustment.get('type')
             change_percent = adjustment.get('change_percent', 0) / 100
             impact_factor = adjustment.get('impact_factor', 1.0)
 
-            impact = self._calculate_adjustment_impact(factor_type, change_percent, impact_factor, baseline)
+            impact = self._calculate_adjustment_impact(factor_type, change_percent, impact_factor, predicted)
             predicted += impact
 
-        strategy_impact = parameters.get('strategies', {})
-        for strategy in strategy_impact:
+        strategies = parameters.get('strategies', [])
+        for strategy in strategies:
             strategy_type = strategy.get('type')
             reduction_rate = strategy.get('reduction_rate', 0) / 100
             target_type = strategy.get('target_type', 'overall')
@@ -150,21 +243,56 @@ class SimulationEngine:
 
     def _generate_chart_data(self, parameters: Dict, baseline: float,
                              predicted: float) -> Dict:
-        months = 12
+        department = parameters.get('department')
+        forecast_months = 12
+
+        historical_data = self._get_historical_monthly_data(department, months=6)
+
         labels = []
         baseline_data = []
         predicted_data = []
+        historical_labels = []
+        historical_values = []
 
-        for i in range(months):
-            month_date = date(date.today().year, i + 1, 1)
-            labels.append(month_date.strftime('%Y-%m'))
+        if len(historical_data) >= 3:
+            lr_forecast, lr_history = self._predict_with_linear_regression(historical_data, forecast_months)
+            ma_forecast, ma_history = self._predict_with_moving_average(historical_data, 3, forecast_months)
 
-            monthly_baseline = baseline / 12 * (0.9 + np.random.random() * 0.2)
-            baseline_data.append(round(monthly_baseline, 2))
+            for i, row in historical_data.iterrows():
+                month_str = row['year_month'].strftime('%Y-%m')
+                historical_labels.append(month_str)
+                historical_values.append(round(row['value'], 2))
 
-            reduction_progress = min(1, (i + 1) / 6)
-            monthly_predicted = monthly_baseline * (1 - (1 - predicted / baseline) * reduction_progress)
-            predicted_data.append(round(monthly_predicted, 2))
+            last_month = historical_data['year_month'].max()
+            for i in range(forecast_months):
+                forecast_date = last_month + pd.DateOffset(months=i + 1)
+                labels.append(forecast_date.strftime('%Y-%m'))
+
+                if len(lr_forecast) > 0 and len(ma_forecast) > 0:
+                    monthly_baseline = lr_forecast[i] * 0.6 + ma_forecast[i] * 0.4
+                elif len(lr_forecast) > 0:
+                    monthly_baseline = lr_forecast[i]
+                elif len(ma_forecast) > 0:
+                    monthly_baseline = ma_forecast[i]
+                else:
+                    monthly_baseline = baseline / 12
+
+                reduction_progress = min(1, (i + 1) / 6)
+                overall_reduction_rate = 1 - predicted / baseline if baseline > 0 else 0
+                monthly_predicted = monthly_baseline * (1 - overall_reduction_rate * reduction_progress)
+
+                baseline_data.append(round(monthly_baseline, 2))
+                predicted_data.append(round(monthly_predicted, 2))
+        else:
+            for i in range(forecast_months):
+                month_date = date(date.today().year, i + 1, 1)
+                labels.append(month_date.strftime('%Y-%m'))
+                monthly_baseline = baseline / 12
+                baseline_data.append(round(monthly_baseline, 2))
+                reduction_progress = min(1, (i + 1) / 6)
+                overall_reduction_rate = 1 - predicted / baseline if baseline > 0 else 0
+                monthly_predicted = monthly_baseline * (1 - overall_reduction_rate * reduction_progress)
+                predicted_data.append(round(monthly_predicted, 2))
 
         department_data = []
         for dept in settings.DEPARTMENTS:
@@ -182,12 +310,18 @@ class SimulationEngine:
                 'baseline': baseline_data,
                 'predicted': predicted_data,
             },
+            'historical_trend': {
+                'labels': historical_labels,
+                'values': historical_values,
+            },
             'department_comparison': department_data,
             'summary': {
                 'baseline': round(baseline, 2),
                 'predicted': round(predicted, 2),
                 'reduction': round(baseline - predicted, 2),
                 'reduction_rate': round((1 - predicted / baseline) * 100, 2) if baseline > 0 else 0,
+                'prediction_method': 'linear_regression+moving_average' if len(historical_data) >= 3 else 'baseline_average',
+                'historical_months': len(historical_data),
             }
         }
 

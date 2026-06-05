@@ -18,6 +18,9 @@ from reportlab.platypus import (
     PageBreak, Image, KeepTogether
 )
 from reportlab.lib.enums import TA_CENTER, TA_LEFT, TA_RIGHT
+from reportlab.pdfbase import pdfmetrics
+from reportlab.pdfbase.ttfonts import TTFont
+from reportlab.pdfbase.cidfonts import UnicodeCIDFont
 from openpyxl import Workbook
 from openpyxl.styles import Font, PatternFill, Alignment, Border, Side
 from openpyxl.utils.dataframe import dataframe_to_rows
@@ -49,19 +52,69 @@ class ReportGenerator:
         self._setup_chinese_font()
 
     def _setup_chinese_font(self):
+        self.chinese_font_name = 'STSong-Light'
+        self.chinese_font_path = None
+
         try:
+            font_files = [
+                ('Songti.ttc', 'Songti'),
+                ('Heiti.ttc', 'Heiti'),
+                ('SimSun.ttf', 'SimSun'),
+                ('SimHei.ttf', 'SimHei'),
+            ]
+
+            for font_file, font_alias in font_files:
+                font_path = os.path.join(settings.FONTS_DIR, font_file)
+                if os.path.exists(font_path):
+                    try:
+                        if font_file.endswith('.ttf'):
+                            pdfmetrics.registerFont(TTFont(font_alias, font_path))
+                            self.chinese_font_name = font_alias
+                        else:
+                            self.chinese_font_name = 'STSong-Light'
+                            pdfmetrics.registerFont(UnicodeCIDFont('STSong-Light'))
+                        self.chinese_font_path = font_path
+                        logger.info(f"Registered ReportLab Chinese font: {self.chinese_font_name} from {font_path}")
+                        break
+                    except Exception as e:
+                        logger.warning(f"Failed to register font {font_file}: {e}")
+                        continue
+
+            if self.chinese_font_name == 'STSong-Light' and self.chinese_font_path is None:
+                try:
+                    pdfmetrics.registerFont(UnicodeCIDFont('STSong-Light'))
+                    logger.info("Using built-in CID Chinese font: STSong-Light")
+                except Exception as e:
+                    logger.warning(f"Failed to register CID font: {e}")
+
+        except Exception as e:
+            logger.warning(f"Failed to setup ReportLab Chinese font: {e}")
+
+        try:
+            if self.chinese_font_path:
+                try:
+                    font_prop = fm.FontProperties(fname=self.chinese_font_path)
+                    fm.fontManager.addfont(self.chinese_font_path)
+                    rcParams['font.sans-serif'] = [font_prop.get_name()]
+                    rcParams['axes.unicode_minus'] = False
+                    logger.info(f"Matplotlib using font from file: {self.chinese_font_path}")
+                    return
+                except Exception as e:
+                    logger.warning(f"Failed to load font file for matplotlib: {e}")
+
             available_fonts = [f.name for f in fm.fontManager.ttflist]
-            chinese_fonts = ['Heiti TC', 'Hiragino Sans GB', 'Microsoft YaHei', 'SimHei', 'STHeiti']
+            chinese_fonts = ['Songti SC', 'Heiti SC', 'Heiti TC', 'Hiragino Sans GB', 'Microsoft YaHei', 'SimHei', 'STHeiti', 'SimSun']
             for font in chinese_fonts:
                 if font in available_fonts:
                     rcParams['font.sans-serif'] = [font]
                     rcParams['axes.unicode_minus'] = False
-                    logger.info(f"Using Chinese font: {font}")
+                    logger.info(f"Matplotlib using Chinese font: {font}")
                     break
             else:
                 rcParams['font.sans-serif'] = ['DejaVu Sans']
+                logger.warning("No Chinese font found for matplotlib, using DejaVu Sans")
         except Exception as e:
-            logger.warning(f"Failed to setup Chinese font: {e}")
+            logger.warning(f"Failed to setup matplotlib Chinese font: {e}")
 
     def generate_monthly_report(self, year: int, month: int,
                                 generated_by: str = "system") -> Dict:
@@ -235,9 +288,12 @@ class ReportGenerator:
         )
 
         styles = getSampleStyleSheet()
+        font_name = self.chinese_font_name
+
         title_style = ParagraphStyle(
             'CustomTitle',
             parent=styles['Heading1'],
+            fontName=font_name,
             fontSize=18,
             alignment=TA_CENTER,
             spaceAfter=12
@@ -245,13 +301,18 @@ class ReportGenerator:
         h2_style = ParagraphStyle(
             'H2',
             parent=styles['Heading2'],
+            fontName=font_name,
             fontSize=14,
             spaceAfter=8,
             textColor=colors.HexColor('#2c3e50')
         )
-        normal_style = styles['Normal']
-        normal_style.fontSize = 10
-        normal_style.leading = 14
+        normal_style = ParagraphStyle(
+            'NormalChinese',
+            parent=styles['Normal'],
+            fontName=font_name,
+            fontSize=10,
+            leading=14
+        )
 
         story = []
 
@@ -289,7 +350,7 @@ class ReportGenerator:
             ('BACKGROUND', (0, 0), (-1, 0), colors.HexColor('#34495e')),
             ('TEXTCOLOR', (0, 0), (-1, 0), colors.whitesmoke),
             ('ALIGN', (0, 0), (-1, -1), 'CENTER'),
-            ('FONTNAME', (0, 0), (-1, 0), 'Helvetica-Bold'),
+            ('FONTNAME', (0, 0), (-1, -1), font_name),
             ('FONTSIZE', (0, 0), (-1, 0), 10),
             ('BOTTOMPADDING', (0, 0), (-1, 0), 8),
             ('BACKGROUND', (0, 1), (-1, -1), colors.whitesmoke),
@@ -317,7 +378,7 @@ class ReportGenerator:
                 ('BACKGROUND', (0, 0), (-1, 0), colors.HexColor('#27ae60')),
                 ('TEXTCOLOR', (0, 0), (-1, 0), colors.whitesmoke),
                 ('ALIGN', (0, 0), (-1, -1), 'CENTER'),
-                ('FONTNAME', (0, 0), (-1, 0), 'Helvetica-Bold'),
+                ('FONTNAME', (0, 0), (-1, -1), font_name),
                 ('FONTSIZE', (0, 0), (-1, 0), 10),
                 ('GRID', (0, 0), (-1, -1), 1, colors.gray),
             ]))
@@ -336,7 +397,7 @@ class ReportGenerator:
             ('BACKGROUND', (0, 0), (-1, 0), colors.HexColor('#3498db')),
             ('TEXTCOLOR', (0, 0), (-1, 0), colors.whitesmoke),
             ('ALIGN', (0, 0), (-1, -1), 'LEFT'),
-            ('FONTNAME', (0, 0), (-1, 0), 'Helvetica-Bold'),
+            ('FONTNAME', (0, 0), (-1, -1), font_name),
             ('GRID', (0, 0), (-1, -1), 1, colors.gray),
         ]))
         story.append(task_table)

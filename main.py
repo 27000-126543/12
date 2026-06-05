@@ -34,16 +34,49 @@ def run_demo():
     system = init_system()
 
     print("\n" + "=" * 60)
-    print("【演示1】回填历史数据（近30天）")
+    print("【演示1】从CSV/Excel文件批量导入历史数据（近180天，6个月）")
     print("=" * 60)
 
     end_date = date.today() - timedelta(days=1)
-    start_date = end_date - timedelta(days=29)
+    start_date = end_date - timedelta(days=179)
 
-    print(f"\n回填时间范围: {start_date} 至 {end_date}")
+    print(f"\n导入时间范围: {start_date} 至 {end_date}")
+    print(f"共 {(end_date - start_date).days + 1} 天数据\n")
+
+    file_sources = [
+        ('prod_energy_001', '生产部用电量 (CSV)'),
+        ('prod_steam_001', '生产部蒸汽消耗 (Excel)'),
+        ('logistics_road_001', '物流部运输里程 (CSV)'),
+        ('logistics_fuel_001', '物流部燃料消耗 (Excel)'),
+        ('energy_plant_001', '能源部发电数据 (CSV)'),
+        ('office_energy_001', '行政部办公用电 (CSV)'),
+        ('env_waste_001', '环保部废弃物处理 (Excel)'),
+    ]
+
+    total_imported = 0
+    for source_id, source_name in file_sources:
+        try:
+            result = system.data_collector.batch_import_from_file(source_id, start_date, end_date)
+            imported = result.get('imported', 0)
+            total_imported += imported
+            print(f"  ✓ {source_name}: {imported} 条记录")
+        except Exception as e:
+            print(f"  ✗ {source_name}: 导入失败 - {e}")
+
+    print(f"\n✓ 从文件批量导入完成: {total_imported} 条原始数据")
+
+    print("\n" + "=" * 60)
+    print("【演示1补充】回填剩余数据源（API模拟数据）")
+    print("=" * 60)
+
     results = system.backfill_historical_data(start_date, end_date)
     print(f"✓ 回填完成: {results['backfill_results'].get('total_records', 0)} 条原始数据")
-    print(f"✓ 核算完成: {results['calculation_results'].get('processed', 0)} 条碳排放记录")
+
+    print("\n" + "=" * 60)
+    print("【批量核算】计算所有碳排放数据")
+    print("=" * 60)
+    calc_results = system.calculator.process_pending_data()
+    print(f"✓ 核算完成: {calc_results.get('processed', 0)} 条碳排放记录")
 
     print("\n" + "=" * 60)
     print("【演示2】获取系统状态")

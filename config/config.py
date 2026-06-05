@@ -33,6 +33,7 @@ class Settings:
     LOG_DIR: str = os.path.join(BASE_DIR, 'logs')
     REPORTS_DIR: str = os.path.join(BASE_DIR, 'reports')
     DATA_DIR: str = os.path.join(BASE_DIR, 'data')
+    FONTS_DIR: str = os.path.join(BASE_DIR, 'fonts')
 
     EMISSION_FACTORS: Dict[str, EmissionFactor] = field(default_factory=lambda: {
         'electricity': EmissionFactor(
@@ -101,6 +102,18 @@ class Settings:
             unit='tCO₂/t',
             description='垃圾焚烧排放因子'
         ),
+        'waste': EmissionFactor(
+            name='废弃物处理',
+            factor=0.35,
+            unit='tCO₂/t',
+            description='废弃物综合处理排放因子'
+        ),
+        'transport': EmissionFactor(
+            name='运输',
+            factor=0.156,
+            unit='tCO₂/1000t·km',
+            description='综合运输排放因子'
+        ),
     })
 
     DATA_SOURCES: List[DataSourceConfig] = field(default_factory=lambda: [
@@ -109,7 +122,7 @@ class Settings:
             name='生产车间用电量',
             department='生产部',
             data_type='electricity',
-            api_url='http://prod-system/api/energy/daily',
+            file_path=os.path.join(BASE_DIR, 'data', 'production_electricity.csv'),
             fetch_interval='daily'
         ),
         DataSourceConfig(
@@ -125,7 +138,7 @@ class Settings:
             name='生产蒸汽消耗',
             department='生产部',
             data_type='steam',
-            api_url='http://prod-system/api/steam/daily',
+            file_path=os.path.join(BASE_DIR, 'data', 'production_steam.xlsx'),
             fetch_interval='daily'
         ),
         DataSourceConfig(
@@ -133,7 +146,7 @@ class Settings:
             name='公路运输里程',
             department='物流部',
             data_type='transport_road',
-            api_url='http://logistics-system/api/transport/road/daily',
+            file_path=os.path.join(BASE_DIR, 'data', 'logistics_mileage.csv'),
             fetch_interval='daily'
         ),
         DataSourceConfig(
@@ -141,15 +154,15 @@ class Settings:
             name='运输车辆柴油消耗',
             department='物流部',
             data_type='diesel',
-            api_url='http://logistics-system/api/fuel/daily',
+            file_path=os.path.join(BASE_DIR, 'data', 'logistics_fuel.xlsx'),
             fetch_interval='daily'
         ),
         DataSourceConfig(
             source_id='energy_plant_001',
             name='能源站天然气消耗',
             department='能源部',
-            data_type='natural_gas',
-            api_url='http://energy-system/api/gas/daily',
+            data_type='coal',
+            file_path=os.path.join(BASE_DIR, 'data', 'energy_plant.csv'),
             fetch_interval='daily'
         ),
         DataSourceConfig(
@@ -165,7 +178,7 @@ class Settings:
             name='办公区用电量',
             department='行政部',
             data_type='electricity',
-            api_url='http://office-system/api/energy/daily',
+            file_path=os.path.join(BASE_DIR, 'data', 'office_electricity.csv'),
             fetch_interval='daily'
         ),
         DataSourceConfig(
@@ -180,8 +193,8 @@ class Settings:
             source_id='env_waste_001',
             name='垃圾焚烧量',
             department='环保部',
-            data_type='waste_incineration',
-            api_url='http://env-system/api/waste/daily',
+            data_type='waste',
+            file_path=os.path.join(BASE_DIR, 'data', 'env_waste.xlsx'),
             fetch_interval='daily'
         ),
     ])
